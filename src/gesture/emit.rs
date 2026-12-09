@@ -14,7 +14,7 @@ pub(super) fn tracked_event(kind: GestureKind, phase: GesturePhase, origin: Fram
     angle,
     count: finger_count,
   } = current.frame;
-  let dt = current.time.saturating_duration_since(last.time).as_secs_f32();
+  let dt = current.time.since(last.time) as f32;
 
   match kind {
     GestureKind::Swipe => {
@@ -47,7 +47,7 @@ pub(super) fn tracked_event(kind: GestureKind, phase: GesturePhase, origin: Fram
     }
     GestureKind::Rotation => {
       let rotation = angle_difference(origin.angle, angle);
-      let velocity = if dt > 0.0 { (rotation - angle_difference(origin.angle, last.frame.angle)) / dt } else { 0.0 };
+      let velocity = if dt > 0.0 { angle_difference(last.frame.angle, angle) / dt } else { 0.0 };
       GestureEvent::Rotation(RotationEvent {
         phase,
         rotation,

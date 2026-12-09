@@ -1,11 +1,12 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{
   emit::{angle_difference, tracked_event},
   event::{FingerCountChange, GestureEndReason, GestureEvent, GesturePhase},
-  frame::{FingerPosition, Frame, NATIVE_CONTACT_LIMIT},
+  frame::{FingerPosition, Frame, NATIVE_CONTACT_LIMIT, is_active_finger},
   kinds::GestureTypes,
   swipe::SwipeCentroid,
+  velocity::{FrameTime, SwipeVelocity},
 };
 use crate::{Contact, Point};
 
@@ -20,7 +21,7 @@ pub(super) enum GestureKind {
 pub(super) struct Sample {
   pub(super) frame: Frame,
   pub(super) swipe_centroid: Point,
-  pub(super) time: Instant,
+  pub(super) time: FrameTime,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +47,7 @@ pub struct GestureRecognizer {
   finger_count_decreased_in_current_touch_sequence: bool,
   fingers: Vec<FingerPosition>,
   swipe_centroid: SwipeCentroid,
+  swipe_velocity: SwipeVelocity,
 }
 
 impl Default for GestureRecognizer {
@@ -68,6 +70,7 @@ impl GestureRecognizer {
       finger_count_decreased_in_current_touch_sequence: false,
       fingers: Vec::with_capacity(NATIVE_CONTACT_LIMIT),
       swipe_centroid: SwipeCentroid::new(),
+      swipe_velocity: SwipeVelocity::new(),
     }
   }
 
@@ -81,10 +84,23 @@ impl GestureRecognizer {
     self
   }
 
+  /// Processes a frame using its contact timestamp when available.
   pub fn process(&mut self, contacts: &[Contact]) -> Option<GestureEvent> {
+    let timestamp = contacts
+      .iter()
+      .find(|contact| contact.timestamp.is_finite() && contact.timestamp > 0.0 && is_active_finger(contact))
+      .or_else(|| contacts.iter().find(|contact| contact.timestamp.is_finite() && contact.timestamp > 0.0))
+      .map_or(f64::NAN, |contact| contact.timestamp);
+    self.process_at(contacts, timestamp)
+  }
+
+  /// Processes a frame captured at a monotonic timestamp in seconds.
+  /// Pass the frame timestamp even for an empty lift frame. For a missing
+  /// timestamp, pass a non-finite value to use the local arrival time.
+  pub fn process_at(&mut self, contacts: &[Contact], timestamp: f64) -> Option<GestureEvent> {
     let mut frame = Frame::measure(contacts, &mut self.fingers);
     let count = frame.count;
-    let now = Instant::now();
+    let now = FrameTime::new(timestamp);
 
     if count == 0 {
       self.finger_count_decreased_in_current_touch_sequence = false;
@@ -104,10 +120,14 @@ impl GestureRecognizer {
             FingerCountChange::Decreased
           })
         };
-        return self.end(reason);
+        return self.end(reason, Some(now));
       }
       let swipe_centroid = match kind {
-        GestureKind::Swipe => self.swipe_centroid.update(&mut self.fingers, frame.centroid),
+        GestureKind::Swipe => {
+          let centroid = self.swipe_centroid.update(&mut self.fingers, frame.centroid);
+          self.swipe_velocity.record(now, centroid);
+          centroid
+        }
         GestureKind::Magnify => {
           frame.measure_geometry(&self.fingers, true, false);
           frame.centroid
@@ -133,7 +153,7 @@ impl GestureRecognizer {
       } else {
         GestureEndReason::Cancelled
       };
-      return self.end(reason);
+      return self.end(reason, None);
     }
     if self.disallow_activation_from_finger_count_decrease && self.finger_count_decreased_in_current_touch_sequence {
       return None;
@@ -142,6 +162,7 @@ impl GestureRecognizer {
     frame.measure_geometry(&self.fingers, true, true);
     let centroid = frame.centroid;
     let swipe_centroid = self.swipe_centroid.update(&mut self.fingers, centroid);
+    self.swipe_velocity.record(now, swipe_centroid);
     let current = Sample { frame, swipe_centroid, time: now };
 
     if let Some(tracking) = &mut self.tracking {
@@ -171,9 +192,16 @@ impl GestureRecognizer {
     Some(GestureEvent::Determining { centroid, finger_count: count })
   }
 
-  pub fn reset(&mut self) -> Option<GestureEvent> { self.end(GestureEndReason::Cancelled) }
+  pub fn reset(&mut self) -> Option<GestureEvent> { self.end_touch_sequence(GestureEndReason::Cancelled) }
 
-  pub fn timeout(&mut self) -> Option<GestureEvent> { self.end(GestureEndReason::TimedOut) }
+  pub fn timeout(&mut self) -> Option<GestureEvent> { self.end_touch_sequence(GestureEndReason::TimedOut) }
+
+  fn end_touch_sequence(&mut self, reason: GestureEndReason) -> Option<GestureEvent> {
+    let event = self.end(reason, None);
+    self.previous_active_finger_count = 0;
+    self.finger_count_decreased_in_current_touch_sequence = false;
+    event
+  }
 
   fn should_continue_resolved_gesture(&self, count: usize) -> bool {
     if self.requires_exact_finger_count_to_continue {
@@ -183,12 +211,21 @@ impl GestureRecognizer {
     }
   }
 
-  fn end(&mut self, reason: GestureEndReason) -> Option<GestureEvent> {
+  fn end(&mut self, reason: GestureEndReason, time: Option<FrameTime>) -> Option<GestureEvent> {
     let tracking = self.tracking.take()?;
     self.swipe_centroid.reset();
-    let Some(kind) = tracking.kind else { return Some(GestureEvent::UnresolvedEnded(reason)) };
-    let mut current = tracking.last;
-    current.frame.count = self.previous_active_finger_count;
-    Some(tracked_event(kind, GesturePhase::Ended(reason), tracking.origin, tracking.last, current))
+    let event = if let Some(kind) = tracking.kind {
+      let mut current = tracking.last;
+      current.frame.count = self.previous_active_finger_count;
+      let mut event = tracked_event(kind, GesturePhase::Ended(reason), tracking.origin, tracking.last, current);
+      if let (GestureEvent::Swipe(swipe), Some(time)) = (&mut event, time) {
+        swipe.velocity = self.swipe_velocity.at_release(time);
+      }
+      event
+    } else {
+      GestureEvent::UnresolvedEnded(reason)
+    };
+    self.swipe_velocity.clear();
+    Some(event)
   }
 }

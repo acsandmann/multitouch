@@ -31,6 +31,8 @@ pub struct SwipeEvent {
   /// Displacement in normalized trackpad coordinates, compensated for changes
   /// in finger membership.
   pub translation: Point,
+  /// Normalized trackpad units per second. A contact-driven end reports the
+  /// velocity estimated from recent motion, for use in release animations.
   pub velocity: Point,
   /// Mean position of the active fingers in the last tracked frame.
   pub centroid: Point,

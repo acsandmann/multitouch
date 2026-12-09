@@ -60,12 +60,13 @@ impl Monitor {
   /// start/stop the monitor or devices from inside a delivery.
   pub fn with_gesture_handler(recognizer: impl Fn(&Device) -> GestureRecognizer + Send + Sync + 'static, handler: impl Fn(&Device, GestureEvent) + Send + Sync + 'static) -> Self {
     let handler = Arc::new(handler);
-    Self::with_device_handler(move |device| {
+    let factory = move |device: &Device| {
       let recognizer = recognizer(device);
       let device = device.clone();
       let handler = handler.clone();
-      gesture_handler(recognizer, move |event| handler(&device, event))
-    })
+      ContactSubscription::with_timestamps(gesture_handler(recognizer, move |event| handler(&device, event)))
+    };
+    Self::with_event_handler(None, Some(Box::new(factory)))
   }
 
   fn with_event_handler(handler: Option<EventHandler>, factory: Option<hub::DeviceFactory>) -> Self {

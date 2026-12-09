@@ -20,6 +20,7 @@ pub(crate) use inner::{ContactSink, DeviceInner};
 use objc2_core_foundation::CFRetained;
 pub use properties::DeviceKind;
 pub use stream::{ContactStream, PathStream};
+pub(crate) use stream::{FrameRef, OwnedFrame};
 
 use crate::{RunMode, cf, ffi::*, haptics::Actuator, power};
 

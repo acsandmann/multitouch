@@ -7,8 +7,11 @@ use std::{
   time::Duration,
 };
 
-use super::callbacks::{contact_frame_callback, path_callback};
-use crate::{Contact, PathEvent, RunMode, ffi::*, queue::Queue};
+use super::{
+  callbacks::{contact_frame_callback, path_callback},
+  stream::{FrameRef, OwnedFrame},
+};
+use crate::{PathEvent, RunMode, ffi::*, queue::Queue};
 
 /// Shares Rust state when the same native device is wrapped more than once.
 static DEVICES_BY_REF: OnceLock<RwLock<HashMap<usize, Weak<DeviceInner>>>> = OnceLock::new();
@@ -37,7 +40,7 @@ pub(super) unsafe fn release_registration_refcon(inner: &DeviceInner) { unsafe {
 /// Receiver of raw contact frames, invoked directly on the framework's
 /// callback thread. Implementations must be cheap and must not block.
 pub(crate) trait ContactSink: Send + Sync {
-  fn deliver(&self, device: &Arc<DeviceInner>, contacts: &[Contact]);
+  fn deliver(&self, device: &Arc<DeviceInner>, frame: FrameRef<'_>);
 
   /// Called when the device stops delivering frames to this sink.
   fn close(&self) {}
@@ -45,9 +48,9 @@ pub(crate) trait ContactSink: Send + Sync {
   fn reset(&self) {}
 }
 
-impl ContactSink for Queue<Vec<Contact>> {
+impl ContactSink for Queue<OwnedFrame> {
   #[inline]
-  fn deliver(&self, _device: &Arc<DeviceInner>, contacts: &[Contact]) { self.push(contacts.to_vec()); }
+  fn deliver(&self, _device: &Arc<DeviceInner>, frame: FrameRef<'_>) { self.push(frame.into()); }
 
   fn close(&self) { Queue::close(self); }
 }

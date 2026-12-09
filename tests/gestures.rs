@@ -160,3 +160,60 @@ fn replacement_during_determining_does_not_begin_a_swipe() {
   assert_eq!(event.phase, GesturePhase::Began);
   assert!((event.translation.x - 0.1).abs() < 1e-6);
 }
+
+#[test]
+fn swipe_release_velocity_uses_recent_capture_timestamps() {
+  let mut r = GestureRecognizer::new(2).with_gesture_types(GestureTypes::SWIPE);
+  let frames = [(0.000, 0.10), (0.080, 0.28), (0.200, 0.32), (0.217, 0.354), (0.245, 0.410)];
+  for (time, x) in frames {
+    r.process_at(&two((x, 0.5), (x + 0.1, 0.5)), 1_000.0 + time);
+  }
+  let Some(GestureEvent::Swipe(event)) = r.process_at(&[], 1_000.255) else {
+    panic!("expected swipe release")
+  };
+  assert_eq!(event.phase, GesturePhase::Ended(GestureEndReason::Lifted));
+  assert!((event.velocity.x - 2.0).abs() < 1e-5);
+  assert_eq!(event.velocity.y, 0.0);
+  assert!((event.translation.x - 0.31).abs() < 1e-6);
+}
+
+#[test]
+fn swipe_release_velocity_is_zero_after_a_gap_or_clock_reset() {
+  for release in [10.25, 9.9] {
+    let mut r = GestureRecognizer::new(2).with_gesture_types(GestureTypes::SWIPE);
+    r.process_at(&two((0.1, 0.5), (0.2, 0.5)), 10.0);
+    r.process_at(&two((0.2, 0.5), (0.3, 0.5)), 10.01);
+    let Some(GestureEvent::Swipe(event)) = r.process_at(&[], release) else {
+      panic!("expected swipe release")
+    };
+    assert_eq!(event.velocity, Point::ZERO);
+  }
+}
+
+#[test]
+fn regular_process_uses_contact_time_for_motion() {
+  let mut r = GestureRecognizer::new(2).with_gesture_types(GestureTypes::SWIPE);
+  let origin = two((0.1, 0.5), (0.2, 0.5)).map(|mut contact| {
+    contact.timestamp = 1.0;
+    contact
+  });
+  let moved = two((0.2, 0.5), (0.3, 0.5)).map(|mut contact| {
+    contact.timestamp = 1.02;
+    contact
+  });
+  r.process(&origin);
+  let Some(GestureEvent::Swipe(event)) = r.process(&moved) else { panic!("expected swipe") };
+  assert!((event.velocity.x - 5.0).abs() < 1e-5);
+}
+
+#[test]
+fn reset_and_timeout_clear_finger_count_history() {
+  for end in [GestureRecognizer::reset, GestureRecognizer::timeout] {
+    let mut r = GestureRecognizer::new(2);
+    let [a, b] = two((0.1, 0.5), (0.2, 0.5));
+    r.process(&[a, b, contact(0.3, 0.5, 3, Some(Finger::Ring))]);
+    assert!(r.process(&[a, b]).is_none());
+    assert!(end(&mut r).is_none());
+    assert_eq!(r.process(&[a, b]).unwrap().phase(), GesturePhase::Determining);
+  }
+}

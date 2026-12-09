@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use super::{ContactSink, Device, DeviceInner};
+use super::{ContactSink, Device, DeviceInner, FrameRef};
 use crate::{Contact, GestureEvent, GestureRecognizer};
 
 /// Borrowed frames are valid only during the callback. `Stopped` is delivered
@@ -13,28 +13,28 @@ pub enum ContactEvent<'a> {
   Reset,
 }
 
-type Handler = Box<dyn for<'a> FnMut(ContactEvent<'a>) + Send>;
+type Handler = Box<dyn for<'a> FnMut(ContactEvent<'a>, Option<f64>) + Send>;
 
 pub(crate) struct CallbackSink(Mutex<Option<Handler>>);
 impl CallbackSink {
-  pub(crate) fn frame(&self, contacts: &[Contact]) {
+  fn frame_at(&self, contacts: &[Contact], timestamp: Option<f64>) {
     if let Some(handler) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-      handler(ContactEvent::Frame(contacts));
+      handler(ContactEvent::Frame(contacts), timestamp);
     }
   }
 }
 impl ContactSink for CallbackSink {
-  fn deliver(&self, _: &Arc<DeviceInner>, contacts: &[Contact]) { self.frame(contacts); }
+  fn deliver(&self, _: &Arc<DeviceInner>, frame: FrameRef<'_>) { self.frame_at(frame.contacts, Some(frame.timestamp)); }
 
   fn reset(&self) {
     if let Some(handler) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-      handler(ContactEvent::Reset);
+      handler(ContactEvent::Reset, None);
     }
   }
 
   fn close(&self) {
     if let Some(mut handler) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
-      handler(ContactEvent::Stopped);
+      handler(ContactEvent::Stopped, None);
     }
   }
 }
@@ -53,7 +53,9 @@ impl ContactSubscription {
   /// Like drop, this must be called outside its handler.
   pub fn reset(&self) { self.sink.reset(); }
 
-  pub(crate) fn new(handler: impl FnMut(ContactEvent<'_>) + Send + 'static) -> Self {
+  pub(crate) fn new(mut handler: impl FnMut(ContactEvent<'_>) + Send + 'static) -> Self { Self::with_timestamps(move |event, _| handler(event)) }
+
+  pub(crate) fn with_timestamps(handler: impl FnMut(ContactEvent<'_>, Option<f64>) + Send + 'static) -> Self {
     Self {
       sink: Arc::new(CallbackSink(Mutex::new(Some(Box::new(handler))))),
     }
@@ -63,11 +65,12 @@ impl Drop for ContactSubscription {
   fn drop(&mut self) { self.sink.close(); }
 }
 
-pub(crate) fn gesture_handler(mut recognizer: GestureRecognizer, mut handler: impl FnMut(GestureEvent) + Send) -> impl FnMut(ContactEvent<'_>) + Send {
-  move |event| {
-    let event = match event {
-      ContactEvent::Frame(contacts) => recognizer.process(contacts),
-      ContactEvent::Stopped | ContactEvent::Reset => recognizer.reset(),
+pub(crate) fn gesture_handler(mut recognizer: GestureRecognizer, mut handler: impl FnMut(GestureEvent) + Send) -> impl FnMut(ContactEvent<'_>, Option<f64>) + Send {
+  move |event, timestamp| {
+    let event = match (event, timestamp) {
+      (ContactEvent::Frame(contacts), Some(timestamp)) => recognizer.process_at(contacts, timestamp),
+      (ContactEvent::Frame(contacts), None) => recognizer.process(contacts),
+      (ContactEvent::Stopped | ContactEvent::Reset, _) => recognizer.reset(),
     };
     if let Some(event) = event {
       handler(event);
@@ -82,13 +85,14 @@ impl Device {
   /// has no autonomous inactivity timer: only lift, reset, and stop end
   /// recognition.
   pub fn subscribe_gestures(&self, recognizer: GestureRecognizer, handler: impl FnMut(GestureEvent) + Send + 'static) -> ContactSubscription {
-    self.subscribe_contacts(gesture_handler(recognizer, handler))
+    self.add_subscription(ContactSubscription::with_timestamps(gesture_handler(recognizer, handler)))
   }
 
   /// Subscribes to borrowed frames and stop notifications synchronously.
   /// See `ContactSubscription` for callback lifetime and synchronization rules.
-  pub fn subscribe_contacts(&self, handler: impl FnMut(ContactEvent<'_>) + Send + 'static) -> ContactSubscription {
-    let subscription = ContactSubscription::new(handler);
+  pub fn subscribe_contacts(&self, handler: impl FnMut(ContactEvent<'_>) + Send + 'static) -> ContactSubscription { self.add_subscription(ContactSubscription::new(handler)) }
+
+  fn add_subscription(&self, subscription: ContactSubscription) -> ContactSubscription {
     let sink: Arc<dyn ContactSink> = subscription.sink.clone();
     self.add_contact_sink(Arc::downgrade(&sink));
     subscription
@@ -99,6 +103,10 @@ impl Device {
 mod tests {
   use super::*;
   use crate::{ContactState, Finger, GestureEndReason, GesturePhase, GestureTypes, Hand, Point, Vector};
+
+  impl CallbackSink {
+    fn frame(&self, contacts: &[Contact]) { self.frame_at(contacts, None); }
+  }
 
   fn frame(x: f32) -> [Contact; 2] {
     std::array::from_fn(|i| {
@@ -126,7 +134,7 @@ mod tests {
     let events = Arc::new(Mutex::new(Vec::new()));
     let subscriptions: [_; 2] = std::array::from_fn(|device| {
       let events = events.clone();
-      ContactSubscription::new(gesture_handler(GestureRecognizer::new(2).with_gesture_types(GestureTypes::SWIPE), move |event| {
+      ContactSubscription::with_timestamps(gesture_handler(GestureRecognizer::new(2).with_gesture_types(GestureTypes::SWIPE), move |event| {
         events.lock().unwrap().push((device, event, std::thread::current().id()))
       }))
     });
@@ -230,7 +238,7 @@ mod tests {
     let mut direct = recognizer();
     let events = Arc::new(AtomicUsize::new(0));
     let counter = events.clone();
-    let inline = ContactSubscription::new(gesture_handler(recognizer(), move |_| {
+    let inline = ContactSubscription::with_timestamps(gesture_handler(recognizer(), move |_| {
       counter.fetch_add(1, Ordering::Relaxed);
     }));
     // Warm lazy runtime/mutex initialization before counting active frames.

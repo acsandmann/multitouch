@@ -4,14 +4,14 @@ use super::{
   Device,
   callbacks::{contact_frame_callback, path_callback},
   inner::{ContactSink, registration_refcon, release_registration_refcon},
-  stream::{ContactStream, PathStream},
+  stream::{ContactStream, OwnedFrame, PathStream},
 };
-use crate::{Contact, ffi::*, queue::Queue};
+use crate::{ffi::*, queue::Queue};
 
 impl Device {
   pub fn contact_frames(&self) -> ContactStream {
-    let queue: Arc<Queue<Vec<Contact>>> = Queue::new(1);
-    let weak: Weak<Queue<Vec<Contact>>> = Arc::downgrade(&queue);
+    let queue: Arc<Queue<OwnedFrame>> = Queue::new(1);
+    let weak = Arc::downgrade(&queue);
     let sink: Weak<dyn ContactSink> = weak;
     self.add_contact_sink(sink);
     ContactStream { queue }

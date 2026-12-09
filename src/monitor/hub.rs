@@ -5,13 +5,12 @@ use std::sync::{
 
 use super::{EventHandler, MonitorEvent};
 use crate::{
-  Contact,
-  device::{ContactSink, ContactSubscription, Device, DeviceInner},
+  device::{ContactSink, ContactSubscription, Device, DeviceInner, FrameRef, OwnedFrame},
   queue::Queue,
 };
 pub(super) type DeviceFactory = Box<dyn Fn(&Device) -> ContactSubscription + Send + Sync>;
 
-pub(super) type Frame = (Device, Vec<Contact>);
+pub(super) type Frame = (Device, OwnedFrame);
 
 pub(super) struct MonitorHub {
   pub(super) handler: Option<EventHandler>,
@@ -25,9 +24,9 @@ struct DeviceSink {
   hub: Arc<MonitorHub>,
 }
 impl ContactSink for DeviceSink {
-  fn deliver(&self, device: &Arc<DeviceInner>, contacts: &[Contact]) {
-    self.subscription.sink.deliver(device, contacts);
-    self.hub.deliver(device, contacts);
+  fn deliver(&self, device: &Arc<DeviceInner>, frame: FrameRef<'_>) {
+    self.subscription.sink.deliver(device, frame);
+    self.hub.deliver(device, frame);
   }
 
   fn close(&self) { self.subscription.sink.close(); }
@@ -65,11 +64,11 @@ impl MonitorHub {
 
 impl ContactSink for MonitorHub {
   #[inline]
-  fn deliver(&self, device: &Arc<DeviceInner>, contacts: &[Contact]) {
+  fn deliver(&self, device: &Arc<DeviceInner>, frame: FrameRef<'_>) {
     if let Some(handler) = &self.handler {
       handler(MonitorEvent::Contacts {
         device: Device { inner: Arc::clone(device) },
-        contacts,
+        contacts: frame.contacts,
       });
     }
     if !self.has_subscribers.load(Ordering::Acquire) {
@@ -78,7 +77,7 @@ impl ContactSink for MonitorHub {
     let mut subscribers = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
     subscribers.retain(|weak| {
       if let Some(queue) = weak.upgrade() {
-        queue.push((Device { inner: Arc::clone(device) }, contacts.to_vec()));
+        queue.push((Device { inner: Arc::clone(device) }, frame.into()));
         true
       } else {
         false
