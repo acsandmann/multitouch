@@ -74,17 +74,17 @@ impl MonitorInner {
       });
 
       if let Some((device_id, device)) = accepted {
-        unsafe {
-          let _ = IOObjectRetain(service);
-        }
         // Frames go straight from the framework callback into the hub;
         // no per-device pump thread or extra queue hop is needed.
         let sink = self.hub.sink(&device);
-        device.add_contact_sink(Arc::downgrade(&sink));
-
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.devices.insert(device_id, (device, sink));
-        state.services.insert(service, device_id);
+        if device.add_contact_sink(Arc::downgrade(&sink)) {
+          unsafe { IOObjectRetain(service) };
+          let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+          state.devices.insert(device_id, (device, sink));
+          state.services.insert(service, device_id);
+        } else {
+          device.stop();
+        }
       }
 
       // Release the reference returned by IOIteratorNext. Accepted services

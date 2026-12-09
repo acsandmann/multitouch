@@ -43,8 +43,8 @@ impl ContactSink for CallbackSink {
 /// waits for an outstanding delivery and closes the handler. Callbacks for one
 /// subscription are serialized; different devices may call concurrently.
 ///
-/// Keep handlers short. Do not start/stop the device or monitor, or drop this
-/// subscription, from its handler: those operations synchronize with delivery.
+/// Keep handlers short. Operations that start, stop, or change subscriptions
+/// synchronize with delivery and must be called outside the handler.
 pub struct ContactSubscription {
   pub(crate) sink: Arc<CallbackSink>,
 }

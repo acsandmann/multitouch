@@ -2,40 +2,59 @@ use std::{
   collections::HashMap,
   sync::{
     Arc, Mutex, OnceLock, RwLock, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
   },
   time::Duration,
 };
 
-use super::{
-  callbacks::{contact_frame_callback, path_callback},
-  stream::{FrameRef, OwnedFrame},
-};
+use super::stream::{FrameRef, OwnedFrame};
 use crate::{PathEvent, RunMode, ffi::*, queue::Queue};
 
 /// Shares Rust state when the same native device is wrapped more than once.
 static DEVICES_BY_REF: OnceLock<RwLock<HashMap<usize, Weak<DeviceInner>>>> = OnceLock::new();
+static CALLBACKS: OnceLock<RwLock<Callbacks>> = OnceLock::new();
+
+struct Callbacks {
+  next_token: usize,
+  registrations: HashMap<usize, Arc<DeviceInner>>,
+}
 
 pub(super) fn registry() -> &'static RwLock<HashMap<usize, Weak<DeviceInner>>> { DEVICES_BY_REF.get_or_init(|| RwLock::new(HashMap::new())) }
 
-/// Give each native registration a strong reference that keeps its refcon
-/// valid until the matching unregister call completes.
-pub(super) fn registration_refcon(inner: &Arc<DeviceInner>) -> *mut std::ffi::c_void { Arc::into_raw(Arc::clone(inner)) as *mut std::ffi::c_void }
-
-/// Recover an owned Arc for the duration of a callback. The registration's
-/// strong reference keeps the allocation alive while this increment occurs.
-#[inline]
-pub(super) unsafe fn callback_inner(refcon: *mut std::ffi::c_void) -> Option<Arc<DeviceInner>> {
-  let ptr = refcon.cast::<DeviceInner>();
-  if ptr.is_null() {
-    return None;
-  }
-  unsafe { Arc::increment_strong_count(ptr) };
-  Some(unsafe { Arc::from_raw(ptr) })
+fn callbacks() -> &'static RwLock<Callbacks> {
+  CALLBACKS.get_or_init(|| {
+    RwLock::new(Callbacks {
+      next_token: 1,
+      registrations: HashMap::new(),
+    })
+  })
 }
 
-/// Release the strong reference transferred to a native registration.
-pub(super) unsafe fn release_registration_refcon(inner: &DeviceInner) { unsafe { drop(Arc::from_raw(inner as *const DeviceInner)) }; }
+/// Native unregister removes the callback slot without draining invocations
+/// already in flight. An opaque token lets a late callback look up the
+/// registration without dereferencing a freed refcon.
+pub(super) fn registration_refcon(inner: &Arc<DeviceInner>) -> usize {
+  let mut callbacks = callbacks().write().unwrap_or_else(|e| e.into_inner());
+  let token = callbacks.next_token;
+  callbacks.next_token = token.checked_add(1).expect("callback tokens exhausted");
+  callbacks.registrations.insert(token, Arc::clone(inner));
+  token
+}
+
+pub(super) fn callback_inner(token: usize, device: MTDeviceRef) -> Option<Arc<DeviceInner>> {
+  callbacks()
+    .read()
+    .unwrap_or_else(|e| e.into_inner())
+    .registrations
+    .get(&token)
+    .filter(|inner| inner.raw == device)
+    .cloned()
+}
+
+pub(super) fn release_registration_refcon(token: usize) {
+  let registration = callbacks().write().unwrap_or_else(|e| e.into_inner()).registrations.remove(&token);
+  drop(registration);
+}
 
 /// Receiver of raw contact frames, invoked directly on the framework's
 /// callback thread. Implementations must be cheap and must not block.
@@ -57,8 +76,8 @@ impl ContactSink for Queue<OwnedFrame> {
 
 pub(crate) struct DeviceInner {
   pub(crate) raw: MTDeviceRef,
-  pub(super) contact_registered: AtomicBool,
-  pub(super) path_registered: AtomicBool,
+  pub(super) contact_registration: AtomicUsize,
+  pub(super) path_registration: AtomicUsize,
   pub(super) contact_subscribers: Mutex<Vec<Weak<dyn ContactSink>>>,
   pub(super) path_subscribers: Mutex<Vec<Weak<Queue<PathEvent>>>>,
   pub(super) run_gate: Mutex<()>,
@@ -88,41 +107,12 @@ impl DeviceInner {
       }
     }
   }
-
-  fn close_streams(&self) {
-    let mut contacts = self.contact_subscribers.lock().unwrap_or_else(|e| e.into_inner());
-    // Sinks are dropped here; queue-backed sinks close when their last
-    // strong reference (held by the stream) goes away, so close them
-    // explicitly.
-    for weak in contacts.drain(..) {
-      if let Some(sink) = weak.upgrade() {
-        sink.close();
-      }
-    }
-    let mut paths = self.path_subscribers.lock().unwrap_or_else(|e| e.into_inner());
-    for weak in paths.drain(..) {
-      if let Some(queue) = weak.upgrade() {
-        queue.close();
-      }
-    }
-  }
 }
 
 impl Drop for DeviceInner {
   fn drop(&mut self) {
-    self.wanted_running.store(false, Ordering::Release);
-    unsafe {
-      if self.contact_registered.swap(false, Ordering::AcqRel) {
-        MTUnregisterContactFrameCallback(self.raw, Some(contact_frame_callback));
-        release_registration_refcon(self);
-      }
-      if self.path_registered.swap(false, Ordering::AcqRel) {
-        MTUnregisterPathCallbackWithRefcon(self.raw, Some(path_callback));
-        release_registration_refcon(self);
-      }
-      let _ = MTDeviceStop(self.raw);
-    }
-    self.close_streams();
+    // A registration owns an Arc, so both callbacks have already been removed.
+    unsafe { MTDeviceStop(self.raw) };
     let mut registry = registry().write().unwrap_or_else(|e| e.into_inner());
     let key = self.raw as usize;
     if registry.get(&key).is_some_and(|weak| std::ptr::eq(weak.as_ptr(), self as *const DeviceInner)) {

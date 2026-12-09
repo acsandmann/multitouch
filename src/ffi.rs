@@ -84,7 +84,8 @@ unsafe extern "C" {
 
   pub fn MTRegisterContactFrameCallback(device: MTDeviceRef, callback: Option<ContactCallback>);
   pub fn MTUnregisterContactFrameCallback(device: MTDeviceRef, callback: Option<ContactCallbackWithRefcon>);
-  pub fn MTRegisterContactFrameCallbackWithRefcon(device: MTDeviceRef, callback: Option<ContactCallbackWithRefcon>, refcon: *mut c_void);
+  // The same unregistration entry point handles both contact-frame variants.
+  pub fn MTRegisterContactFrameCallbackWithRefcon(device: MTDeviceRef, callback: Option<ContactCallbackWithRefcon>, refcon: *mut c_void) -> bool;
   pub fn MTRegisterPathCallback(device: MTDeviceRef, callback: Option<PathCallback>);
   pub fn MTUnregisterPathCallback(device: MTDeviceRef, callback: Option<PathCallback>);
   pub fn MTRegisterPathCallbackWithRefcon(device: MTDeviceRef, callback: Option<PathCallbackWithRefcon>, refcon: *mut c_void) -> bool;

@@ -9,7 +9,7 @@ use std::{
   fmt,
   sync::{
     Arc, Mutex, Weak,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
   },
 };
 
@@ -28,9 +28,6 @@ use crate::{RunMode, cf, ffi::*, haptics::Actuator, power};
 pub struct Device {
   pub(crate) inner: Arc<DeviceInner>,
 }
-
-unsafe impl Send for Device {}
-unsafe impl Sync for Device {}
 
 impl Device {
   fn from_owned_raw(raw: MTDeviceRef) -> Option<Self> {
@@ -51,8 +48,8 @@ impl Device {
 
     let inner = Arc::new(DeviceInner {
       raw,
-      contact_registered: AtomicBool::new(false),
-      path_registered: AtomicBool::new(false),
+      contact_registration: AtomicUsize::new(0),
+      path_registration: AtomicUsize::new(0),
       contact_subscribers: Mutex::new(Vec::new()),
       path_subscribers: Mutex::new(Vec::new()),
       run_gate: Mutex::new(()),
@@ -111,8 +108,8 @@ impl Device {
     let _run = self.inner.run_gate.lock().unwrap_or_else(|e| e.into_inner());
     self.inner.wanted_running.store(false, Ordering::Release);
     power::unwatch(&self.inner);
-    self.remove_contact_frame_callback();
-    self.remove_path_callback();
+    self.inner.remove_contact_frame_callback();
+    self.inner.remove_path_callback();
     unsafe { MTDeviceStop(self.inner.raw) == 0 }
   }
 
