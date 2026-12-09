@@ -7,6 +7,7 @@ mod frame;
 mod kinds;
 mod recognizer;
 mod stream;
+mod swipe;
 
 pub use event::{FingerCountChange, GestureEndReason, GestureEvent, GesturePhase, MagnifyEvent, RotationEvent, SwipeEvent};
 pub use filter::ContactFilter;

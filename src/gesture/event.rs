@@ -28,8 +28,11 @@ pub enum GesturePhase {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwipeEvent {
   pub phase: GesturePhase,
+  /// Displacement in normalized trackpad coordinates, compensated for changes
+  /// in finger membership.
   pub translation: Point,
   pub velocity: Point,
+  /// Mean position of the active fingers in the last tracked frame.
   pub centroid: Point,
   pub angle: f32,
   pub distance: f32,

@@ -2,12 +2,19 @@ use std::{f32::consts::PI, time::Instant};
 
 use super::{
   event::{GestureEndReason, GestureEvent, GesturePhase, MagnifyEvent, RotationEvent, SwipeEvent},
+  frame::Frame,
   recognizer::{GestureKind, GestureRecognizer},
 };
 use crate::Point;
 
 impl GestureRecognizer {
-  pub(super) fn make_event(&self, phase: GesturePhase, centroid: Point, distance: f32, angle: f32, now: Instant, finger_count: usize) -> Option<GestureEvent> {
+  pub(super) fn make_event(&self, phase: GesturePhase, frame: &Frame, swipe_centroid: Point, now: Instant) -> Option<GestureEvent> {
+    let Frame {
+      centroid,
+      distance,
+      angle,
+      count: finger_count,
+    } = *frame;
     let origin_centroid = self.origin_centroid?;
     let origin_distance = self.origin_distance?;
     let origin_angle = self.origin_angle?;
@@ -15,9 +22,9 @@ impl GestureRecognizer {
 
     match self.gesture_kind? {
       GestureKind::Swipe => {
-        let translation = Point::new(centroid.x - origin_centroid.x, centroid.y - origin_centroid.y);
+        let translation = Point::new(swipe_centroid.x - origin_centroid.x, swipe_centroid.y - origin_centroid.y);
         let velocity = if dt > 0.0 {
-          self.last_centroid.map(|last| Point::new((centroid.x - last.x) / dt, (centroid.y - last.y) / dt)).unwrap_or(Point::ZERO)
+          Point::new((swipe_centroid.x - self.last_swipe_centroid.x) / dt, (swipe_centroid.y - self.last_swipe_centroid.y) / dt)
         } else {
           Point::ZERO
         };
@@ -61,7 +68,13 @@ impl GestureRecognizer {
   }
 
   pub(super) fn make_end_event(&self, reason: GestureEndReason, active_finger_count: usize, now: Instant) -> Option<GestureEvent> {
-    self.make_event(GesturePhase::Ended(reason), self.last_centroid?, self.last_distance?, self.last_angle?, now, active_finger_count)
+    let frame = Frame {
+      count: active_finger_count,
+      centroid: self.last_centroid?,
+      distance: self.last_distance?,
+      angle: self.last_angle?,
+    };
+    self.make_event(GesturePhase::Ended(reason), &frame, self.last_swipe_centroid, now)
   }
 }
 

@@ -1,7 +1,7 @@
 use crate::{Contact, Point};
 
 #[inline]
-fn is_active_finger(contact: &Contact) -> bool { !contact.is_palm() && contact.state().is_active() }
+pub(super) fn is_active_finger(contact: &Contact) -> bool { !contact.is_palm() && contact.state().is_active() }
 
 /// Measurements of one frame's active, non-palm fingers.
 ///

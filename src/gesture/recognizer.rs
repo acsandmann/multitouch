@@ -5,6 +5,7 @@ use super::{
   event::{FingerCountChange, GestureEndReason, GestureEvent, GesturePhase},
   frame::Frame,
   kinds::GestureTypes,
+  swipe::SwipeCentroid,
 };
 use crate::{Contact, Point};
 
@@ -37,6 +38,8 @@ pub struct GestureRecognizer {
   pub(super) last_event_time: Option<Instant>,
   pub(super) previous_active_finger_count: usize,
   pub(super) finger_count_decreased_in_current_touch_sequence: bool,
+  swipe_centroid: SwipeCentroid,
+  pub(super) last_swipe_centroid: Point,
 }
 
 impl Default for GestureRecognizer {
@@ -65,6 +68,8 @@ impl GestureRecognizer {
       last_event_time: None,
       previous_active_finger_count: 0,
       finger_count_decreased_in_current_touch_sequence: false,
+      swipe_centroid: SwipeCentroid::new(),
+      last_swipe_centroid: Point::ZERO,
     }
   }
 
@@ -109,10 +114,13 @@ impl GestureRecognizer {
         self.reset_state();
         return event;
       }
-      if self.gesture_kind != Some(GestureKind::Swipe) {
+      let swipe_centroid = if self.gesture_kind == Some(GestureKind::Swipe) {
+        self.swipe_centroid.update(contacts, count, frame.centroid)
+      } else {
         frame.measure_geometry(contacts);
-      }
-      return self.emit_tracked(&frame, GesturePhase::Changed, now);
+        frame.centroid
+      };
+      return self.emit_tracked(&frame, swipe_centroid, GesturePhase::Changed, now);
     }
 
     if count != self.required_finger_count {
@@ -134,6 +142,7 @@ impl GestureRecognizer {
 
     frame.measure_geometry(contacts);
     let (centroid, distance, angle) = (frame.centroid, frame.distance, frame.angle);
+    let swipe_centroid = self.swipe_centroid.update(contacts, count, centroid);
 
     let (origin_centroid, origin_distance, origin_angle) = match (self.origin_centroid, self.origin_distance, self.origin_angle) {
       (Some(c), Some(d), Some(a)) => (c, d, a),
@@ -142,6 +151,7 @@ impl GestureRecognizer {
         self.origin_distance = Some(distance);
         self.origin_angle = Some(angle);
         self.last_centroid = Some(centroid);
+        self.last_swipe_centroid = swipe_centroid;
         self.last_distance = Some(distance);
         self.last_angle = Some(angle);
         self.last_event_time = Some(now);
@@ -154,7 +164,7 @@ impl GestureRecognizer {
       Some(GestureKind::Magnify)
     } else if self.recognized_gesture_types.contains(GestureTypes::ROTATION) && angle_difference(origin_angle, angle).abs() > self.minimum_rotation {
       Some(GestureKind::Rotation)
-    } else if self.recognized_gesture_types.contains(GestureTypes::SWIPE) && (centroid.x - origin_centroid.x).hypot(centroid.y - origin_centroid.y) > self.minimum_swipe_translation {
+    } else if self.recognized_gesture_types.contains(GestureTypes::SWIPE) && (swipe_centroid.x - origin_centroid.x).hypot(swipe_centroid.y - origin_centroid.y) > self.minimum_swipe_translation {
       Some(GestureKind::Swipe)
     } else {
       None
@@ -162,13 +172,14 @@ impl GestureRecognizer {
 
     if self.gesture_kind.is_none() {
       self.last_centroid = Some(centroid);
+      self.last_swipe_centroid = swipe_centroid;
       self.last_distance = Some(distance);
       self.last_angle = Some(angle);
       self.last_event_time = Some(now);
       return Some(GestureEvent::Determining { centroid, finger_count: count });
     }
 
-    self.emit_tracked(&frame, GesturePhase::Began, now)
+    self.emit_tracked(&frame, swipe_centroid, GesturePhase::Began, now)
   }
 
   pub fn reset(&mut self) -> Option<GestureEvent> {
@@ -205,11 +216,12 @@ impl GestureRecognizer {
     }
   }
 
-  fn emit_tracked(&mut self, frame: &Frame, phase: GesturePhase, now: Instant) -> Option<GestureEvent> {
+  fn emit_tracked(&mut self, frame: &Frame, swipe_centroid: Point, phase: GesturePhase, now: Instant) -> Option<GestureEvent> {
     let (centroid, distance, angle) = (frame.centroid, frame.distance, frame.angle);
     self.phase = phase;
-    let event = self.make_event(phase, centroid, distance, angle, now, frame.count);
+    let event = self.make_event(phase, frame, swipe_centroid, now);
     self.last_centroid = Some(centroid);
+    self.last_swipe_centroid = swipe_centroid;
     self.last_distance = Some(distance);
     self.last_angle = Some(angle);
     self.last_event_time = Some(now);
@@ -226,5 +238,6 @@ impl GestureRecognizer {
     self.last_distance = None;
     self.last_angle = None;
     self.last_event_time = None;
+    self.swipe_centroid.reset();
   }
 }

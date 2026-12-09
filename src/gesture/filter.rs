@@ -1,3 +1,4 @@
+use super::frame::is_active_finger;
 use crate::{Contact, Point};
 
 pub struct ContactFilter;
@@ -7,7 +8,7 @@ impl ContactFilter {
 
   pub fn active_touches(contacts: &[Contact]) -> Vec<Contact> { contacts.iter().copied().filter(|c| c.state().is_active()).collect() }
 
-  pub fn active_fingers(contacts: &[Contact]) -> Vec<Contact> { contacts.iter().copied().filter(|c| !c.is_palm() && c.state().is_active()).collect() }
+  pub fn active_fingers(contacts: &[Contact]) -> Vec<Contact> { contacts.iter().copied().filter(is_active_finger).collect() }
 
   pub fn centroid(contacts: &[Contact]) -> Point {
     if contacts.is_empty() {

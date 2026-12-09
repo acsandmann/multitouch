@@ -121,3 +121,42 @@ fn activation_after_finger_count_decrease_is_blocked() {
   assert!(r.process(&two((0.4, 0.5), (0.5, 0.5))).is_none());
   assert!(r.process(&two((0.5, 0.5), (0.6, 0.5))).is_none());
 }
+
+#[test]
+fn swipe_translation_follows_shared_contacts_when_fingers_change() {
+  let mut r = GestureRecognizer::new(2).with_gesture_types(GestureTypes::SWIPE);
+  r.process(&two((0.1, 0.5), (0.2, 0.5)));
+  r.process(&two((0.2, 0.5), (0.3, 0.5)));
+
+  let [a, b] = two((0.25, 0.5), (0.35, 0.5));
+  let far = contact(0.95, 0.5, 3, Some(Finger::Ring));
+  let Some(GestureEvent::Swipe(added)) = r.process(&[b, far, a]) else { panic!("expected swipe") };
+  assert_eq!(added.finger_count, 3);
+  assert!((added.centroid.x - (0.25 + 0.35 + 0.95) / 3.0).abs() < 1e-6);
+  assert!((added.translation.x - 0.15).abs() < 1e-6);
+
+  let Some(GestureEvent::Swipe(lifted)) = r.process(&[a, b]) else { panic!("expected swipe") };
+  assert_eq!(lifted.finger_count, 2);
+  assert!((lifted.translation.x - added.translation.x).abs() < 1e-6);
+
+  let Some(GestureEvent::Swipe(replaced)) = r.process(&[a, far]) else { panic!("expected swipe") };
+  assert!((replaced.translation.x - lifted.translation.x).abs() < 1e-6);
+}
+
+#[test]
+fn replacement_during_determining_does_not_begin_a_swipe() {
+  let mut r = GestureRecognizer::new(2).with_gesture_types(GestureTypes::SWIPE);
+  let [a, b] = two((0.1, 0.5), (0.2, 0.5));
+  r.process(&[a, b]);
+  let mut replacement = contact(0.7, 0.5, 3, Some(Finger::Ring));
+  assert_eq!(r.process(&[a, replacement]).unwrap().phase(), GesturePhase::Determining);
+
+  let mut moved = a;
+  moved.normalized.position.x += 0.1;
+  replacement.normalized.position.x += 0.1;
+  let Some(GestureEvent::Swipe(event)) = r.process(&[moved, replacement]) else {
+    panic!("expected swipe")
+  };
+  assert_eq!(event.phase, GesturePhase::Began);
+  assert!((event.translation.x - 0.1).abs() < 1e-6);
+}
