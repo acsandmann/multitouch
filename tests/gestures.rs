@@ -217,3 +217,17 @@ fn reset_and_timeout_clear_finger_count_history() {
     assert_eq!(r.process(&[a, b]).unwrap().phase(), GesturePhase::Determining);
   }
 }
+
+#[test]
+fn enabling_magnify_mid_gesture_preserves_origin_and_previous_distance() {
+  let mut r = GestureRecognizer::new(2).with_gesture_types(GestureTypes::SWIPE);
+  r.process_at(&two((0.45, 0.5), (0.55, 0.5)), 1.0);
+  r.process_at(&two((0.425, 0.5), (0.575, 0.5)), 1.01);
+  r.recognized_gesture_types |= GestureTypes::MAGNIFY;
+  let Some(GestureEvent::Magnify(event)) = r.process_at(&two((0.35, 0.5), (0.65, 0.5)), 1.03) else {
+    panic!("expected magnify")
+  };
+  assert_eq!(event.phase, GesturePhase::Began);
+  assert!((event.origin_distance - 0.1).abs() < 1e-6);
+  assert!((event.velocity - 7.5).abs() < 1e-5);
+}

@@ -22,6 +22,7 @@ pub(super) struct Sample {
   pub(super) frame: Frame,
   pub(super) swipe_centroid: Point,
   pub(super) time: FrameTime,
+  measured_pair: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,7 +138,12 @@ impl GestureRecognizer {
           frame.centroid
         }
       };
-      let current = Sample { frame, swipe_centroid, time: now };
+      let current = Sample {
+        frame,
+        swipe_centroid,
+        time: now,
+        measured_pair: kind != GestureKind::Swipe,
+      };
       let event = tracked_event(kind, GesturePhase::Changed, origin, last, current);
       self.tracking = Some(Tracking {
         origin,
@@ -159,15 +165,25 @@ impl GestureRecognizer {
       return None;
     }
 
-    frame.measure_geometry(&self.fingers, true, true);
+    let types = self.recognized_gesture_types;
+    // Keep the origin geometry in case the caller enables a pair gesture
+    // during this touch sequence. Later swipe-only frames need only motion.
+    let measured_pair = self.tracking.is_none() || types.intersects(GestureTypes::MAGNIFY | GestureTypes::ROTATION);
+    if measured_pair {
+      frame.measure_geometry(&self.fingers, true, true);
+    }
     let centroid = frame.centroid;
     let swipe_centroid = self.swipe_centroid.update(&mut self.fingers, centroid);
     self.swipe_velocity.record(now, swipe_centroid);
-    let current = Sample { frame, swipe_centroid, time: now };
+    let current = Sample {
+      frame,
+      swipe_centroid,
+      time: now,
+      measured_pair,
+    };
 
     if let Some(tracking) = &mut self.tracking {
       let origin = tracking.origin;
-      let types = self.recognized_gesture_types;
       let kind = if types.contains(GestureTypes::MAGNIFY) && (frame.distance - origin.distance).abs() > self.minimum_magnification_distance {
         Some(GestureKind::Magnify)
       } else if types.contains(GestureTypes::ROTATION) && angle_difference(origin.angle, frame.angle).abs() > self.minimum_rotation {
@@ -177,9 +193,14 @@ impl GestureRecognizer {
       } else {
         None
       };
-      let last = std::mem::replace(&mut tracking.last, current);
+      let mut last = std::mem::replace(&mut tracking.last, current);
       tracking.kind = kind;
       if let Some(kind) = kind {
+        if kind != GestureKind::Swipe && !last.measured_pair {
+          // Swipe tracking swapped the just-measured fingers for the prior
+          // frame.
+          last.frame.measure_geometry(&self.fingers, kind == GestureKind::Magnify, kind == GestureKind::Rotation);
+        }
         return Some(tracked_event(kind, GesturePhase::Began, origin, last, current));
       }
     } else {
