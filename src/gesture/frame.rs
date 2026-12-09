@@ -3,12 +3,21 @@ use crate::{Contact, Point};
 #[inline]
 pub(super) fn is_active_finger(contact: &Contact) -> bool { !contact.is_palm() && contact.state().is_active() }
 
+pub(super) const NATIVE_CONTACT_LIMIT: usize = 32;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FingerPosition {
+  pub(super) id: i32,
+  pub(super) point: Point,
+}
+
 /// Measurements of one frame's active, non-palm fingers.
 ///
 /// Equivalent to running `ContactFilter::active_fingers` followed by
 /// `centroid`, `max_inter_finger_distance` and `inter_finger_angle`, but done
-/// in place, with pair geometry deferred until needed. Neither pass allocates
-/// or copies contacts.
+/// with pair geometry deferred until needed. Only positions and IDs are
+/// copied into reusable storage.
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Frame {
   pub(super) count: usize,
   pub(super) centroid: Point,
@@ -17,16 +26,16 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-  pub(super) fn measure(contacts: &[Contact]) -> Self {
-    let mut count = 0_usize;
+  pub(super) fn measure(contacts: &[Contact], fingers: &mut Vec<FingerPosition>) -> Self {
+    fingers.clear();
     let (mut sum_x, mut sum_y) = (0.0_f32, 0.0_f32);
-    for contact in contacts {
-      if is_active_finger(contact) {
-        count += 1;
-        sum_x += contact.normalized.position.x;
-        sum_y += contact.normalized.position.y;
-      }
+    for contact in contacts.iter().filter(|contact| is_active_finger(contact)) {
+      let point = contact.normalized.position;
+      fingers.push(FingerPosition { id: contact.id, point });
+      sum_x += point.x;
+      sum_y += point.y;
     }
+    let count = fingers.len();
     Self {
       count,
       centroid: if count == 0 { Point::ZERO } else { Point::new(sum_x / count as f32, sum_y / count as f32) },
@@ -35,34 +44,28 @@ impl Frame {
     }
   }
 
-  pub(super) fn measure_geometry(&mut self, contacts: &[Contact]) {
+  pub(super) fn measure_geometry(&mut self, fingers: &[FingerPosition], distance: bool, angle: bool) {
     // Track the farthest pair by squared distance (first pair wins ties,
     // strictly-greater from zero, as in Subsurface) and take one square
     // root at the end.
     let mut best_sq = 0.0_f32;
-    let mut best: Option<(Point, Point)> = None;
-    if self.count >= 2 {
-      for (i, a) in contacts.iter().enumerate() {
-        if !is_active_finger(a) {
-          continue;
-        }
-        let ap = a.normalized.position;
-        for b in &contacts[i + 1..] {
-          if !is_active_finger(b) {
-            continue;
-          }
-          let bp = b.normalized.position;
-          let (dx, dy) = (bp.x - ap.x, bp.y - ap.y);
-          let sq = dx * dx + dy * dy;
-          if sq > best_sq {
-            best_sq = sq;
-            best = Some((ap, bp));
-          }
+    let mut best = (0.0_f32, 0.0_f32);
+    for (i, a) in fingers.iter().enumerate() {
+      for b in &fingers[i + 1..] {
+        let (dx, dy) = (b.point.x - a.point.x, b.point.y - a.point.y);
+        let sq = dx * dx + dy * dy;
+        if sq > best_sq {
+          best_sq = sq;
+          best = (dx, dy);
         }
       }
     }
-    self.angle = best.map_or(0.0, |(a, b)| (b.y - a.y).atan2(b.x - a.x));
-    self.distance = best_sq.sqrt();
+    if angle {
+      self.angle = best.1.atan2(best.0);
+    }
+    if distance {
+      self.distance = best_sq.sqrt();
+    }
   }
 }
 
@@ -109,10 +112,11 @@ mod tests {
       ],
     ];
 
+    let mut fingers = Vec::with_capacity(NATIVE_CONTACT_LIMIT);
     for frame in frames {
       let expected = ContactFilter::active_fingers(&frame);
-      let mut m = Frame::measure(&frame);
-      m.measure_geometry(&frame);
+      let mut m = Frame::measure(&frame, &mut fingers);
+      m.measure_geometry(&fingers, true, true);
       assert_eq!(m.count, expected.len());
       let c = ContactFilter::centroid(&expected);
       assert_eq!((m.centroid.x, m.centroid.y), (c.x, c.y));
